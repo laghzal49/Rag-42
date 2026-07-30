@@ -252,9 +252,6 @@ def chunk_text(
     return build_chunks(spans, source, file_path, max_chunk_size)
 
 
-# ---- dispatcher the indexer calls ----
-
-
 def chunk_file(
     path: Path, repo_root: Path, max_chunk_size: int
 ) -> list[Chunk]:
