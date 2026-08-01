@@ -1,55 +1,68 @@
-def my_split_span(source, start, end, max_chunk_size):
-    pieces = []
-    pos = start
-    while end - pos >= max_chunk_size:
-        # TODO
-        window = source[pos : pos + max_chunk_size]
-        if window.find("\n\n") != -1:
-            cut = pos + window.find("\n\n") + 2
-        elif window.find("\n") != -1:
-            cut = pos + window.find("\n") + 1
-        else:
-            cut = pos + max_chunk_size
-        pieces.append((pos, cut))
-        pos = cut
-    pieces.append((pos, end))
-    return pieces
+from collections import Counter
+import math
+documents = [
+    "the cat sat on the mat",
+    "the cat sat on the cat mat",
+    "the dog ran in the park",
+    "the bird flew over the house",
+    "the fish swam in the pond",
+    "the rabbit hopped through the field",
+    "the horse trotted down the road",
+]
+
+query = "cat mat"
+doc_tokens = [doc.lower().split() for doc in documents]
+query_tokens = query.lower().split()
+
+N = len(documents)
+doc_len = [len(tokens) for tokens in doc_tokens]
+avgdl = sum(doc_len) / N
 
 
-def my_fill_gaps(spans, source, max_chunk_size):
-    """spans: sorted list of (start,end) tuples, non-overlapping.
-    Returns a new list of spans that covers all of `source` —
-    front gap, between-span gaps, and trailing gap all filled in,
-    either by widening a neighboring span or (if too big) by
-    calling split_span on the gap."""
-    first_start, first_end = sorted(spans)[0]
-    if first_start == 0:
-        new_spans = [(first_start, first_end)]  # no front gap
-    elif first_start <= max_chunk_size:
-        new_spans = [(0, first_end)]  # glue front gap onto first span
-    else:
-        new_spans = [
-            (0, first_start)
-        ]  # front gap too big — its own chunk
-        new_spans.append((first_start, first_end))
-    for x1, y1 in spans[1:]:
-        x2, y2 = new_spans[-1]
-        z = y1 - x2
-        if z <= max_chunk_size:
-            new_spans[-1] = (x2, y1)
-        else:
-            gap_size = x1 - y2
-            if gap_size > max_chunk_size:
-                new_spans.extend(
-                    split_span(source, y2, x1, max_chunk_size)
-                )
-            else:
-                new_spans.append((y2, x1))
-            new_spans.append((x1, y1))
-    return new_spans
+doc_freq: Counter = Counter()
+for tokens in doc_tokens:
+    for term in set(tokens):
+        doc_freq[term] += 1
+
+print(f"Number of documents {N}")
+print(f"Documents len {doc_len}")
+print(f"average doucemnt len (avdgl) {avgdl}")
+
+print(doc_freq["cat"])
 
 
-spans = [(9, 19)]
-src = "# hello\n\nimport os\n"
-result = my_fill_gaps(spans, src, 100)
-assert result == [(0, 19)]  # front gap glued on since it's tiny
+def coumpute_idf(term, N, doc_freq):
+    n = doc_freq.get(term, 0)
+    return math.log((N - n + 0.5) / (n + 0.5))
+
+
+def bm25_score(doc_tokens, query_tokens, doc_freq, N, avgdl, k1=1.2, b=0.75):
+    doc_len = len(doc_tokens)
+    term_freq = Counter(doc_tokens)
+    score = 0
+    score_berakdown = []
+    for term in query_tokens:
+        if term not in term_freq:
+            continue
+        tf = term_freq[term]
+        idf = coumpute_idf(term, N, doc_freq)
+        numertor = tf * (k1 + 1)
+        denominator = tf + k1 * (1 - b + b * (doc_len / avgdl))
+        term_socre = idf * (numertor / denominator)
+        score += term_socre
+        score_berakdown.append({"term": term, "tf": tf, "idf": idf, "term_score": term_socre})
+    return score, score_berakdown
+
+
+results = []
+for i, tokens in enumerate(doc_tokens):
+    score, breakdown = bm25_score(tokens, query_tokens, doc_freq, N, avgdl)
+    results.append(
+        {
+            "doc_id": i + 1,
+            "score": score,
+            "breakdown": breakdown,
+            "length": len(tokens),
+        }
+    )
+print(results)
