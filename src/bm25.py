@@ -1,9 +1,12 @@
 import math
-from chunking import Chunk
+from collections import Counter
+
 from transformers import AutoTokenizer
 
+from chunking import Chunk
 
-class bm25:
+
+class BM25:
     def __init__(
         self,
         chunks: list[Chunk],
@@ -15,58 +18,59 @@ class bm25:
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.k1 = k1
         self.b = b
-        self.corpus_tokens = self.tokenzie_chunks()
+
+        self.corpus_tokens = self._tokenize_chunks()
         self.N = len(self.corpus_tokens)
-        total = sum(len(doc) for doc in self.corpus_tokens)
-        self.avgd = total / self.N if self.N > 0 else 0.0
+
+        self.doc_lens = [len(doc) for doc in self.corpus_tokens]
+        total = sum(self.doc_lens)
+        self.avgdl = total / self.N if self.N > 0 else 0.0
+
+        self.doc_tf = self._calculate_tf()
         self.idf = self._calculate_idf()
 
-    def tokenzie_chunks(self) -> list[list[str]]:
-        tokenzied_corups = []
-        for chunk in self.chunks:
-            tokens = self.tokenizer.tokenize(chunk.text)
-            tokenzied_corups.append(tokens)
-        return tokenzied_corups
+    def _tokenize_chunks(self) -> list[list[str]]:
+        return [self.tokenizer.tokenize(chunk.text) for chunk in self.chunks]
+
+    def _calculate_tf(self) -> list[Counter[str]]:
+        """Precompute term counts per doc, once, instead of on every score() call."""
+        return [Counter(doc) for doc in self.corpus_tokens]
 
     def _calculate_idf(self) -> dict[str, float]:
-        doc_counts: dict[str, int] = {}
+        doc_counts: Counter = Counter()
         for doc in self.corpus_tokens:
-            for word in set(doc):
-                doc_counts[word] = doc_counts.get(word, 0) + 1
+            doc_counts.update(set(doc))
         idf = {}
         for word, n_q in doc_counts.items():
-            idf[word] = math.log(
-                (self.N - n_q + 0.5) / (n_q + 0.5) + 1.0
-            )
+            idf[word] = math.log((self.N - n_q + 0.5) / (n_q + 0.5) + 1.0)
         return idf
 
-    def score(self, query: str, index: int) -> float:
-        query_token = self.tokenizer.tokenize(query)
-        doc_token = self.corpus_tokens[index]
-        doc_len = len(doc_token)
-        if doc_len == 0 or self.avgd == 0:
+    def score(self, query_tokens: list[str], index: int) -> float:
+        doc_len = self.doc_lens[index]
+        if doc_len == 0 or self.avgdl == 0:
             return 0.0
 
-        doc_tf: dict[str, int] = {}
-        for word in doc_token:
-            doc_tf[word] = doc_tf.get(word, 0) + 1
+        doc_tf = self.doc_tf[index]
+        length_norm = 1 - self.b + self.b * (doc_len / self.avgdl)
 
         total_score = 0.0
-        for t in query_token:
-            if t in doc_tf:
-                tf = doc_tf[t]
-                idf_val = self.idf.get(t, 0.0)
-                numerator = tf * (self.k1 + 1)
-                denominator = tf + self.k1 * (
-                    1 - self.b + self.b * (doc_len / self.avgd)
-                )
-                total_score += idf_val * (numerator / denominator)
+        for term in query_tokens:
+            tf = doc_tf.get(term)
+            if not tf:
+                continue
+            idf_val = self.idf.get(term, 0.0)
+            numerator = tf * (self.k1 + 1)
+            denominator = tf + self.k1 * length_norm
+            total_score += idf_val * (numerator / denominator)
 
         return total_score
 
-    def search(self, query: str, top_k: int = 3) -> list[Chunk]:
-        scores = [self.score(query, i) for i in range(self.N)]
-        sorted_indices = sorted(range(len(scores)),
-                                key=lambda i: scores[i], reverse=True)
-        top_indicees = sorted_indices[:top_k]
-        return [self.chunks[i] for i in top_indicees]
+    def search(self, query: str, top_k: int = 3) -> list[tuple[Chunk, float]]:
+        query_tokens = self.tokenizer.tokenize(query)
+        scores = [self.score(query_tokens, i) for i in range(self.N)]
+
+        top_indices = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[
+            :top_k
+        ]
+
+        return [(self.chunks[i], scores[i]) for i in top_indices]

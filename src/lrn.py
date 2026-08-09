@@ -1,68 +1,38 @@
-from collections import Counter
 import math
-documents = [
-    "the cat sat on the mat",
-    "the cat sat on the cat mat",
-    "the dog ran in the park",
-    "the bird flew over the house",
-    "the fish swam in the pond",
-    "the rabbit hopped through the field",
-    "the horse trotted down the road",
-]
-
-query = "cat mat"
-doc_tokens = [doc.lower().split() for doc in documents]
-query_tokens = query.lower().split()
-
-N = len(documents)
-doc_len = [len(tokens) for tokens in doc_tokens]
-avgdl = sum(doc_len) / N
 
 
-doc_freq: Counter = Counter()
-for tokens in doc_tokens:
-    for term in set(tokens):
-        doc_freq[term] += 1
+N = 1000  # number of documents
 
-print(f"Number of documents {N}")
-print(f"Documents len {doc_len}")
-print(f"average doucemnt len (avdgl) {avgdl}")
+# ngolo lword kana f 900 file
+n_commun = 900
 
-print(doc_freq["cat"])
+idf_common = math.log((N - n_commun + 0.5) / (n_commun + 0.5) + 1.0)
+# ngolo daba lword gha f2 file
+n_rare = 2
 
+idf_rare = math.log((N - n_rare + 0.5) / (n_rare + 0.5) + 1.0)
+print(f"Common Word IDF: {idf_common:.4f}")  # ~ 0.10
+print(f"Rare Word IDF:   {idf_rare:.4f}")  # ~ 5.99
 
-def coumpute_idf(term, N, doc_freq):
-    n = doc_freq.get(term, 0)
-    return math.log((N - n + 0.5) / (n + 0.5))
+k1 = 1.5
 
+for tf in [1, 2, 3, 5, 10, 50]:
+    saturated_score = tf / (tf + k1)
+    print(f"TF = {tf:2d}  --> Saturated Score = {saturated_score:.4f}")
 
-def bm25_score(doc_tokens, query_tokens, doc_freq, N, avgdl, k1=1.2, b=0.75):
-    doc_len = len(doc_tokens)
-    term_freq = Counter(doc_tokens)
-    score = 0
-    score_berakdown = []
-    for term in query_tokens:
-        if term not in term_freq:
-            continue
-        tf = term_freq[term]
-        idf = coumpute_idf(term, N, doc_freq)
-        numertor = tf * (k1 + 1)
-        denominator = tf + k1 * (1 - b + b * (doc_len / avgdl))
-        term_socre = idf * (numertor / denominator)
-        score += term_socre
-        score_berakdown.append({"term": term, "tf": tf, "idf": idf, "term_score": term_socre})
-    return score, score_berakdown
+k1 = 1.5
+b = 0.75
+avgdl = 100  # Average document length is 100 words
+
+# Doc A: Short chunk (20 words)
+doc_len_short = 20
+K_short = k1 * (1 - b + b * (doc_len_short / avgdl))
 
 
-results = []
-for i, tokens in enumerate(doc_tokens):
-    score, breakdown = bm25_score(tokens, query_tokens, doc_freq, N, avgdl)
-    results.append(
-        {
-            "doc_id": i + 1,
-            "score": score,
-            "breakdown": breakdown,
-            "length": len(tokens),
-        }
-    )
-print(results)
+doc_len_long = 1000
+K_long = k1 * (1 - b + b * (doc_len_long / avgdl))
+
+score_short = 2 / (2 + K_short)
+score_long = 2 / (2 + K_long)
+print(f"Short Doc Score (20 words):   {score_short:.4f}")
+print(f"Long Doc Score (1000 words):  {score_long:.4f}")
