@@ -1,9 +1,13 @@
 import math
+import pickle
 from collections import Counter
+from pathlib import Path
+from typing import Self
+
 
 from transformers import AutoTokenizer
 
-from chunking import Chunk
+from .chunking import Chunk
 
 
 class BM25:

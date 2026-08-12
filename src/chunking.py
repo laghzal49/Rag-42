@@ -101,7 +101,7 @@ class Chunker:
         spans = []
         pos = start
         while end - pos > self.max_chunk_size:
-            window = source[pos: pos + self.max_chunk_size]
+            window = source[pos : pos + self.max_chunk_size]
             cut = window.rfind("\n\n")
             if cut != -1:
                 cut += 2
@@ -216,8 +216,7 @@ class Chunker:
 
             if (
                 misc
-                and end - self.node_span(misc[0], offs, source)[0]
-                > self.max_chunk_size
+                and end - self.node_span(misc[0], offs, source)[0] > self.max_chunk_size
             ):
                 flush()
 
@@ -254,11 +253,8 @@ class Chunker:
             if len(spans) > first_body:
                 h_start, h_end = spans[first_body - 1]
                 b_start, b_end = spans[first_body]
-                if (
-                    h_end == b_start
-                    and b_end - h_start <= self.max_chunk_size
-                ):
-                    spans[first_body - 1: first_body + 1] = [(h_start, b_end)]
+                if h_end == b_start and b_end - h_start <= self.max_chunk_size:
+                    spans[first_body - 1 : first_body + 1] = [(h_start, b_end)]
         else:
             spans.extend(self.split_span(source, start, end))
 
