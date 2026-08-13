@@ -51,39 +51,41 @@ class AnswerGenerator:
         temperature: float = 0.3,
         max_tokens: int = 256,
     ) -> StudentSearchResultsAndAnswer:
-        """Generate answers for a dataset.
+        """Generate answers for a dataset."""
 
-        Steps:
-        1. Load search results JSON
-        2. For each result, call generate()
-        3. Build MinimalAnswer objects
-        4. Save to StudentSearchResultsAndAnswer JSON
-        """
         with open(search_results_path, "r") as f:
             data = json.load(f)
+        from .models import StudentSearchResults
+
+        search_results = StudentSearchResults(**data)
+
         answers = []
-        for result in tqdm(data["search_results"], desc="Generating answers"):
+        for result in tqdm(search_results.search_results, desc="Generating answers"):
             answer = self.generate(
-                question=result["question"],
-                sources=result["retrieved_sources"],
+                question=result.question,
+                sources=result.retrieved_sources,
                 chunks=chunks,
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
             answers.append(
                 MinimalAnswer(
-                    question_id=result["question_id"],
-                    question=result["question"],
-                    retrieved_sources=result["retrieved_sources"],
+                    question_id=result.question_id,
+                    question=result.question,
+                    retrieved_sources=result.retrieved_sources,
                     answer=answer,
                 )
             )
+
         output = StudentSearchResultsAndAnswer(
-            search_results=answers, k=data.get("k", 5)
+            search_results=answers, k=search_results.k
         )
+
         save_directory.mkdir(parents=True, exist_ok=True)
         output_dir = save_directory / search_results_path.name
+
         with open(output_dir, "w") as f:
             json.dump(output.model_dump(), f, indent=2)
+
         print(f"✅ Answers saved to {output_dir}")
         return output
