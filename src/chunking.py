@@ -1,4 +1,6 @@
-"""Module for AST-aware Python, Markdown, and plain-text file chunking."""
+"""AST-aware Python, Markdown, and plain-text file chunking."""
+
+from __future__ import annotations
 
 import ast
 import re
@@ -10,15 +12,20 @@ from pydantic import BaseModel
 
 Span = tuple[int, int]
 
+DEF_NODES: tuple[type[ast.AST], ...] = (
+    ast.ClassDef,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+)
+HEADING_RE = re.compile(r"^#{1,6}\s")
+FENCE_RE = re.compile(r"^(```|~~~)")
+
 
 class Chunk(BaseModel):
-    """Represents a single retrievable text snippet from a file.
+    """A single retrievable text snippet from a file.
 
-    Attributes:
-        file_path: Relative path to the original source file.
-        first_character_index: Zero-based starting character index.
-        last_character_index: Zero-based ending character index.
-        text: Extracted raw text content of the chunk.
+    Invariant: ``text == source[first_character_index:last_character_index]``
+    for the source the chunk was built from.
     """
 
     file_path: str
@@ -27,76 +34,74 @@ class Chunk(BaseModel):
     text: str
 
 
-class Chunker:
-    """Handles splitting source code, markdown, and text files into spans."""
+def line_offsets(source: str) -> list[int]:
+    """Return the character index where each line starts.
 
-    DEF_NODES: ClassVar[tuple[type[ast.AST], ...]] = (
-        ast.ClassDef,
-        ast.FunctionDef,
-        ast.AsyncFunctionDef,
-    )
-    HEADING_RE: ClassVar[re.Pattern[str]] = re.compile(r"^#{1,6}\s")
-    FENCE_RE: ClassVar[re.Pattern[str]] = re.compile(r"^(```|~~~)")
+    ``line_offsets(source)[i]`` is the index of the first character of
+    line ``i`` (0-based). A trailing sentinel points just past the end
+    of the source.
+    """
+    offsets = [0]
+    for line in source.split("\n"):
+        offsets.append(offsets[-1] + len(line) + 1)
+    return offsets
+
+
+def node_end_index(node: ast.stmt, offsets: list[int], source: str) -> int:
+    """Return the character index just past the end of an AST node.
+
+    ``ast`` reports ``end_col_offset`` as a *byte* offset into the
+    UTF-8 encoding of the line, while ``offsets`` (and Python string
+    indexing) work in *characters*. On any line containing multi-byte
+    UTF-8 characters before the node's end column, using the byte
+    offset directly would overshoot the true character index. We
+    re-encode the line and decode only the relevant byte prefix to
+    convert byte offset -> character offset correctly.
+    """
+    if node.end_lineno is None or node.end_col_offset is None:
+        raise ValueError("Node lacks line/col location information.")
+
+    line_start = offsets[node.end_lineno - 1]
+    line_end = offsets[node.end_lineno]
+    line_text = source[line_start:line_end]
+
+    byte_prefix = line_text.encode("utf-8")[: node.end_col_offset]
+    char_col = len(byte_prefix.decode("utf-8", errors="ignore"))
+
+    return line_start + char_col
+
+
+def node_span(node: ast.stmt, offsets: list[int], source: str) -> Span:
+    """Return the (start, end) character span of a node, decorators included."""
+    decorators = getattr(node, "decorator_list", [])
+    start_line = decorators[0].lineno if decorators else node.lineno
+    start = offsets[start_line - 1]
+    end = node_end_index(node, offsets, source)
+    return start, end
+
+
+class Chunker:
+    """Splits source code, Markdown, and plain-text files into `Chunk`s."""
+
+    DEF_NODES: ClassVar[tuple[type[ast.AST], ...]] = DEF_NODES
+    HEADING_RE: ClassVar[re.Pattern[str]] = HEADING_RE
+    FENCE_RE: ClassVar[re.Pattern[str]] = FENCE_RE
 
     def __init__(self, max_chunk_size: int = 2000) -> None:
-        """Initialize the Chunker instance.
-
-        Args:
-            max_chunk_size: Maximum allowed character length for any chunk.
+        """Args:
+        max_chunk_size: Maximum allowed character length for any chunk.
         """
         self.max_chunk_size = max_chunk_size
 
-    @staticmethod
-    def line_offsets(source: str) -> list[int]:
-        """Calculate the starting character index of every line in source.
-
-        Args:
-            source: Raw string content of the source file.
-
-        Returns:
-            List of line-start character indices.
-        """
-        offs = [0]
-        for line in source.split("\n"):
-            offs.append(offs[-1] + len(line) + 1)
-        return offs
-
-    @staticmethod
-    def node_span(node: ast.stmt, offs: list[int], source: str) -> Span:
-        """Extract character boundaries for an AST node, including decorators.
-
-        Args:
-            node: AST statement node to measure.
-            offs: Pre-calculated line-start offsets.
-            source: Raw source text.
-
-        Returns:
-            A tuple of (start_index, end_index).
-
-        Raises:
-            ValueError: If node lacks end line or column offset metadata.
-        """
-        decorators = getattr(node, "decorator_list", [])
-        start_line = decorators[0].lineno if decorators else node.lineno
-        start = offs[start_line - 1]
-
-        if node.end_lineno is None or node.end_col_offset is None:
-            raise ValueError("Node lacks line/col location information.")
-
-        line_start = offs[node.end_lineno - 1]
-        col = node.end_col_offset
-        return start, line_start + col
+    # ------------------------------------------------------------------
+    # Generic span utilities
+    # ------------------------------------------------------------------
 
     def split_span(self, source: str, start: int, end: int) -> list[Span]:
-        """Subdivide a text window exceeding max_chunk_size into smaller spans.
+        """Break a window larger than `max_chunk_size` into smaller spans.
 
-        Args:
-            source: Complete raw file string.
-            start: Start index of target window.
-            end: End index of target window.
-
-        Returns:
-            List of sliced Span tuples.
+        Prefers to cut on blank lines, falling back to single newlines,
+        falling back to a hard cut at `max_chunk_size` characters.
         """
         spans = []
         pos = start
@@ -107,7 +112,6 @@ class Chunker:
                 cut += 2
             else:
                 cut = window.rfind("\n") + 1
-
             if cut <= 0:
                 cut = self.max_chunk_size
 
@@ -119,15 +123,7 @@ class Chunker:
         return spans
 
     def fill_gaps(self, spans: list[Span], source: str) -> list[Span]:
-        """Merge gaps between spans to ensure total source coverage.
-
-        Args:
-            spans: List of disjoint character boundary tuples.
-            source: Complete raw file string.
-
-        Returns:
-            List of contiguous Span tuples.
-        """
+        """Ensure spans cover the whole source, merging or filling any gaps."""
         filled: list[Span] = []
         pos = 0
 
@@ -148,19 +144,8 @@ class Chunker:
 
         return filled
 
-    def build_chunks(
-        self, spans: list[Span], source: str, file_path: str
-    ) -> list[Chunk]:
-        """Build Chunk objects from spans, dropping empty whitespace.
-
-        Args:
-            spans: List of boundary tuples.
-            source: Complete raw file text.
-            file_path: Relative string path to original file.
-
-        Returns:
-            Validated list of Chunk Pydantic instances.
-        """
+    def build_chunks(self, spans: list[Span], source: str, file_path: str) -> list[Chunk]:
+        """Turn boundary spans into `Chunk` objects, dropping blank ones."""
         chunks = []
         for start, end in self.fill_gaps(spans, source):
             text = source[start:end]
@@ -175,52 +160,51 @@ class Chunker:
                 )
         return chunks
 
+    # ------------------------------------------------------------------
+    # Python chunking
+    # ------------------------------------------------------------------
+
     def emit_stmts(
         self,
         stmts: list[ast.stmt],
         spans: list[Span],
         source: str,
-        offs: list[int],
+        offsets: list[int],
     ) -> None:
-        """Group consecutive simple statements or dispatch defs/classes.
-
-        Args:
-            stmts: List of AST statements to process.
-            spans: Mutable accumulator list for output spans.
-            source: Raw file source string.
-            offs: Pre-calculated line offset indices.
-        """
-        misc: list[ast.stmt] = []
+        """Group consecutive simple statements into one span; dispatch defs."""
+        # Buffer of (start, end) spans for "misc" statements waiting to be
+        # flushed as one merged span, so we never recompute node_span twice.
+        pending: list[Span] = []
 
         def flush() -> None:
-            if misc:
-                first, _ = self.node_span(misc[0], offs, source)
-                _, last = self.node_span(misc[-1], offs, source)
-                if last - first <= self.max_chunk_size:
-                    spans.append((first, last))
-                else:
-                    spans.extend(self.split_span(source, first, last))
-                misc.clear()
+            if not pending:
+                return
+            first = pending[0][0]
+            last = pending[-1][1]
+            if last - first <= self.max_chunk_size:
+                spans.append((first, last))
+            else:
+                spans.extend(self.split_span(source, first, last))
+            pending.clear()
 
         for node in stmts:
             if isinstance(node, self.DEF_NODES):
                 flush()
-                self.emit_def(node, spans, source, offs)
+                self.emit_def(node, spans, source, offsets)
                 continue
 
-            start, end = self.node_span(node, offs, source)
+            start, end = node_span(node, offsets, source)
+
             if end - start > self.max_chunk_size:
                 flush()
                 spans.extend(self.split_span(source, start, end))
                 continue
 
-            if (
-                misc
-                and end - self.node_span(misc[0], offs, source)[0] > self.max_chunk_size
-            ):
+            if pending and end - pending[0][0] > self.max_chunk_size:
                 flush()
 
-            misc.append(node)
+            pending.append((start, end))
+
         flush()
 
     def emit_def(
@@ -228,80 +212,96 @@ class Chunker:
         node: ast.stmt,
         spans: list[Span],
         source: str,
-        offs: list[int],
+        offsets: list[int],
     ) -> None:
-        """Chunk class or function definitions logically by AST boundaries.
-
-        Args:
-            node: FunctionDef, AsyncFunctionDef, or ClassDef node.
-            spans: Mutable accumulator list for output spans.
-            source: Raw file source string.
-            offs: Pre-calculated line offset indices.
-        """
-        start, end = self.node_span(node, offs, source)
+        """Chunk a function/class definition, splitting oversized classes."""
+        start, end = node_span(node, offsets, source)
         if end - start <= self.max_chunk_size:
             spans.append((start, end))
             return
 
-        if isinstance(node, ast.ClassDef) and node.body:
-            body_start = self.node_span(node.body[0], offs, source)[0]
-            spans.extend(self.split_span(source, start, body_start))
-            first_body = len(spans)
-
-            self.emit_stmts(node.body, spans, source, offs)
-
-            if len(spans) > first_body:
-                h_start, h_end = spans[first_body - 1]
-                b_start, b_end = spans[first_body]
-                if h_end == b_start and b_end - h_start <= self.max_chunk_size:
-                    spans[first_body - 1 : first_body + 1] = [(h_start, b_end)]
-        else:
+        if not (isinstance(node, ast.ClassDef) and node.body):
             spans.extend(self.split_span(source, start, end))
+            return
+
+        self._emit_oversized_class(node, spans, source, offsets, start)
+
+    def _emit_oversized_class(
+        self,
+        node: ast.ClassDef,
+        spans: list[Span],
+        source: str,
+        offsets: list[int],
+        start: int,
+    ) -> None:
+        """Split a class too large for one chunk into header + body spans.
+
+        Glues the class header (signature, docstring, decorators) onto the
+        first body span when the combined size still fits, so small classes
+        don't get an awkward header-only chunk.
+        """
+        body_start = node_span(node.body[0], offsets, source)[0]
+        spans.extend(self.split_span(source, start, body_start))
+        header_span_index = len(spans) - 1
+
+        first_body_span_index = len(spans)
+        self.emit_stmts(node.body, spans, source, offsets)
+
+        if len(spans) <= first_body_span_index:
+            return  # body produced no spans; nothing to glue
+
+        header_start, header_end = spans[header_span_index]
+        body_start_idx, body_end_idx = spans[first_body_span_index]
+        if header_end == body_start_idx and body_end_idx - header_start <= self.max_chunk_size:
+            spans[header_span_index : first_body_span_index + 1] = [(header_start, body_end_idx)]
 
     def chunk_python(self, source: str, file_path: str) -> list[Chunk]:
-        """Perform AST-guided chunking on Python code files.
-
-        Args:
-            source: Raw Python source code string.
-            file_path: Relative target file path string.
-
-        Returns:
-            List of generated Chunk objects.
-        """
+        """Chunk Python source using AST boundaries; falls back to text on syntax errors."""
         try:
             tree = ast.parse(source)
         except SyntaxError as err:
-            print(
-                f"SyntaxError in {file_path}, falling back to text: {err}",
-                file=sys.stderr,
-            )
+            print(f"SyntaxError in {file_path}, falling back to text: {err}", file=sys.stderr)
             return self.chunk_text(source, file_path)
 
-        offs = self.line_offsets(source)
+        offsets = line_offsets(source)
         spans: list[Span] = []
-        self.emit_stmts(tree.body, spans, source, offs)
+        self.emit_stmts(tree.body, spans, source, offsets)
         return self.build_chunks(spans, source, file_path)
 
-    def chunk_markdown(self, source: str, file_path: str) -> list[Chunk]:
-        """Chunk Markdown documentation files based on header lines.
+    # ------------------------------------------------------------------
+    # Markdown chunking
+    # ------------------------------------------------------------------
 
-        Args:
-            source: Raw Markdown content string.
-            file_path: Relative target file path string.
+    def _heading_starts(self, source: str, offsets: list[int]) -> list[int]:
+        """Return character indices where top-level headings begin.
 
-        Returns:
-            List of generated Chunk objects.
+        Headings inside fenced code blocks are ignored. A fence only
+        closes when its closing marker matches the opening one (```` ``` ````
+        vs ``~~~``), so a different fence character nested inside a block
+        does not prematurely end it.
         """
-        offs = self.line_offsets(source)
         starts = [0]
-        in_fence = False
+        fence_char: str | None = None
 
         for i, line in enumerate(source.split("\n")):
-            if self.FENCE_RE.match(line.lstrip()):
-                in_fence = not in_fence
-            elif not in_fence and self.HEADING_RE.match(line) and offs[i] > 0:
-                starts.append(offs[i])
+            match = self.FENCE_RE.match(line.lstrip())
+            if match:
+                if fence_char is None:
+                    fence_char = match.group(1)
+                elif match.group(1) == fence_char:
+                    fence_char = None
+                continue
+
+            if fence_char is None and self.HEADING_RE.match(line) and offsets[i] > 0:
+                starts.append(offsets[i])
+
         starts.append(len(source))
+        return starts
+
+    def chunk_markdown(self, source: str, file_path: str) -> list[Chunk]:
+        """Chunk Markdown by heading sections, merging small adjacent ones."""
+        offsets = line_offsets(source)
+        starts = self._heading_starts(source, offsets)
 
         spans: list[Span] = []
         cur_start = 0
@@ -309,6 +309,7 @@ class Chunker:
 
         for i in range(len(starts) - 1):
             sec_start, sec_end = starts[i], starts[i + 1]
+
             if sec_end - cur_start <= self.max_chunk_size:
                 cur_end = sec_end
                 continue
@@ -326,32 +327,19 @@ class Chunker:
 
         return self.build_chunks(spans, source, file_path)
 
+    # ------------------------------------------------------------------
+    # Plain text / dispatch
+    # ------------------------------------------------------------------
+
     def chunk_text(self, source: str, file_path: str) -> list[Chunk]:
-        """Perform generic line/blank-line text chunking on arbitrary files.
-
-        Args:
-            source: Plain-text string content.
-            file_path: Relative target file path string.
-
-        Returns:
-            List of generated Chunk objects.
-        """
+        """Chunk arbitrary text by size, preferring blank-line boundaries."""
         spans = self.split_span(source, 0, len(source))
         return self.build_chunks(spans, source, file_path)
 
     def chunk_file(self, path: Path, repo_root: Path) -> list[Chunk]:
-        """Read a file on disk and route it to the appropriate chunk strategy.
-
-        Args:
-            path: Target file Path instance.
-            repo_root: Root path used to derive relative file path.
-
-        Returns:
-            List of Chunk instances derived from the target file.
-        """
+        """Read a file from disk and dispatch it to the right chunk strategy."""
         try:
-            with open(path, encoding="utf-8", errors="replace") as file_obj:
-                content = file_obj.read()
+            content = path.read_text(encoding="utf-8", errors="replace")
         except OSError as err:
             print(f"Skipping {path}: {err}", file=sys.stderr)
             return []
@@ -362,5 +350,4 @@ class Chunker:
             return self.chunk_python(content, rel_path)
         if path.suffix in (".md", ".markdown"):
             return self.chunk_markdown(content, rel_path)
-
         return self.chunk_text(content, rel_path)
