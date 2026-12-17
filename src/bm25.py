@@ -1,25 +1,32 @@
 import math
-import pickle
+import re
 from collections import Counter
-from pathlib import Path
-from typing import Self
-
-
-from transformers import AutoTokenizer
 
 from .chunking import Chunk
+
+
+class LexicalTokenizer:
+    """Small dependency-free tokenizer for portable smoke tests."""
+
+    def tokenize(self, text: str) -> list[str]:
+        return re.findall(r"\w+", text.casefold())
 
 
 class BM25:
     def __init__(
         self,
         chunks: list[Chunk],
-        model_name: str = "bert-base-uncased",
+        model_name: str | None = "bert-base-uncased",
         k1: float = 1.5,
         b: float = 0.75,
     ) -> None:
         self.chunks: list[Chunk] = chunks
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        if model_name is None:
+            self.tokenizer = LexicalTokenizer()
+        else:
+            from transformers import AutoTokenizer
+
+            self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.k1 = k1
         self.b = b
 

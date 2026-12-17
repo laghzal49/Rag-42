@@ -19,11 +19,15 @@ class RAGCLI:
         self.raw_dir = self.data_root / "raw"
         self.processed_dir = self.data_root / "processed"
 
-    def index(self, max_chunk_size: int = 2000) -> None:
+    def index(
+        self, max_chunk_size: int = 2000, data_path: str | None = None,
+        lexical: bool = False,
+    ) -> None:
         """Build the index from the codebase."""
         print(f"🔨 Indexing with max_chunk_size={max_chunk_size}...")
         indexer = Indexer(max_chunk_size)
-        indexer.ingest(self.raw_dir)
+        source = Path(data_path) if data_path is not None else self.raw_dir
+        indexer.ingest(source, lexical=lexical)
         indexer.persist(self.processed_dir)
         print(f"✅ Index saved to {self.processed_dir}")
 

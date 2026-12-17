@@ -1,6 +1,3 @@
-from transformers import pipeline
-
-
 class ModelManager:
     def __init__(self, model_name: str = "Qwen/Qwen3-0.6B"):
         self.model_name = model_name
@@ -11,6 +8,8 @@ class ModelManager:
         """Load the model pipeline."""
         if self._loaded:
             return
+
+        from transformers import pipeline
 
         print(f"🔄 Loading model: {self.model_name}...")
 

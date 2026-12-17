@@ -91,6 +91,8 @@ class Chunker:
         """Args:
         max_chunk_size: Maximum allowed character length for any chunk.
         """
+        if type(max_chunk_size) is not int or max_chunk_size < 1:
+            raise ValueError("max_chunk_size must be a positive integer")
         self.max_chunk_size = max_chunk_size
 
     # ------------------------------------------------------------------
@@ -339,8 +341,9 @@ class Chunker:
     def chunk_file(self, path: Path, repo_root: Path) -> list[Chunk]:
         """Read a file from disk and dispatch it to the right chunk strategy."""
         try:
-            content = path.read_text(encoding="utf-8", errors="replace")
-        except OSError as err:
+            with path.open(encoding="utf-8", newline="") as file:
+                content = file.read()
+        except (OSError, UnicodeError) as err:
             print(f"Skipping {path}: {err}", file=sys.stderr)
             return []
 

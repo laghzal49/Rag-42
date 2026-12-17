@@ -28,7 +28,7 @@ class Indexer:
         self.index: Optional[BM25] = None
         self.chunks: List[Chunk] = []
 
-    def ingest(self, repo_root: Path) -> None:
+    def ingest(self, repo_root: Path, *, lexical: bool = False) -> None:
         """Find all files, chunk them, build BM25 index."""
         if not repo_root.exists():
             raise FileNotFoundError(f"Repository root not found: {repo_root}")
@@ -57,7 +57,7 @@ class Indexer:
             raise ValueError("No chunks were generated from the repository")
 
         print(f"Building BM25 index with {len(self.chunks)} chunks...")
-        self.index = BM25(self.chunks)
+        self.index = BM25(self.chunks, model_name=None if lexical else "bert-base-uncased")
 
     def persist(self, output_dir: Path) -> None:
         """Save index and chunks to disk."""
